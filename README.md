@@ -23,15 +23,16 @@
 ## 环境要求
 
 - Python `3.10+`
-- `ffmpeg` 与 `ffprobe` 可在命令行直接调用（已加入 `PATH`）
 - Windows / macOS / Linux（当前主要在 Windows 场景验证）
+
+> 对于 GitHub Release 版本（方案 A），程序会优先使用包内附带的 `ffmpeg/ffprobe`，用户通常无需额外安装。
 
 ## 快速开始
 
 ### 1) 克隆项目
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/9029kazuki/FrameCraft
 cd tool
 ```
 
@@ -60,7 +61,25 @@ pip install -r requirements-dev.txt
 pyinstaller Remuxer.spec
 ```
 
-默认输出在 `dist/Remuxer.exe`。
+默认输出在 `dist/Remuxer.exe`。`Remuxer.spec` 会自动把以下路径中的 FFmpeg 二进制一起打包：
+
+- `ffmpeg/bin/ffmpeg.exe` + `ffmpeg/bin/ffprobe.exe`
+- 或 `ffmpeg*-essentials_build/bin/ffmpeg.exe` + `ffmpeg*-essentials_build/bin/ffprobe.exe`
+
+## Release 分发建议（方案 A）
+
+建议发布一个便携压缩包：
+
+- `Remuxer.exe`
+- `ffmpeg/ffmpeg.exe`
+- `ffmpeg/ffprobe.exe`
+- `ffmpeg/LICENSE`（建议一并附带）
+
+程序查找顺序：
+
+1. 环境变量 `REMUXER_FFMPEG` / `REMUXER_FFPROBE`
+2. 程序目录下常见位置（如 `ffmpeg/bin`）
+3. 系统 `PATH`
 
 ## 集数识别规则（简要）
 
@@ -78,9 +97,9 @@ pyinstaller Remuxer.spec
 
 请确认：
 
-- 已安装 FFmpeg
-- 在终端执行 `ffmpeg -version`、`ffprobe -version` 均能成功
-- 安装后重启终端或 IDE
+- Release 目录内存在 `ffmpeg/ffmpeg.exe` 与 `ffmpeg/ffprobe.exe`
+- 如果你走系统安装，在终端执行 `ffmpeg -version`、`ffprobe -version` 均能成功
+- 安装或替换后重启程序
 
 ### 2. 没有匹配到任务
 
@@ -102,5 +121,5 @@ pyinstaller Remuxer.spec
 
 ## 第三方工具说明
 
-本项目调用系统中已安装的 FFmpeg/FFprobe，不内置二进制。  
-FFmpeg 使用与分发请遵循其官方许可证与条款。
+本项目支持调用系统 FFmpeg/FFprobe，也支持随发布包内置二进制。  
+若你分发内置 FFmpeg，请附带其许可证文件并遵循官方许可证条款。

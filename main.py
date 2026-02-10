@@ -1,7 +1,9 @@
 """音画同步重组工具 (Remuxer) — 基于 PySide6 + FFmpeg 的桌面批量 Remux 工具。"""
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -57,6 +59,112 @@ VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
     ".ts", ".m2ts", ".mpg", ".mpeg", ".vob", ".rm", ".rmvb",
 }
+
+
+def _runtime_base_dirs() -> List[Path]:
+    """返回运行时可能放置 ffmpeg 的基础目录（按优先级）。"""
+    base_dirs: List[Path] = []
+
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base_dirs.append(Path(meipass))
+        base_dirs.append(Path(sys.executable).resolve().parent)
+
+    base_dirs.append(Path(__file__).resolve().parent)
+
+    deduped: List[Path] = []
+    seen: set[str] = set()
+    for path in base_dirs:
+        key = str(path)
+        if key not in seen:
+            deduped.append(path)
+            seen.add(key)
+    return deduped
+
+
+def _resolve_tool_path(tool_name: str, env_var: str) -> Tuple[str, bool, List[str]]:
+    """
+    解析外部工具可执行文件路径。
+    优先级: 环境变量 > 程序目录/打包目录 > PATH。
+    """
+    searched: List[str] = []
+    exe_name = f"{tool_name}.exe" if sys.platform == "win32" else tool_name
+
+    env_path = os.environ.get(env_var)
+    if env_path:
+        env_candidate = Path(env_path).expanduser()
+        searched.append(str(env_candidate))
+        if env_candidate.is_file():
+            return str(env_candidate), True, searched
+
+    relative_dirs = [
+        Path("ffmpeg") / "bin",
+        Path("ffmpeg"),
+        Path("bin"),
+        Path("."),
+    ]
+    wildcard_patterns = [
+        "ffmpeg*-essentials_build/bin",
+        "ffmpeg*/bin",
+    ]
+
+    for base in _runtime_base_dirs():
+        for rel_dir in relative_dirs:
+            candidate = (base / rel_dir / exe_name).resolve()
+            searched.append(str(candidate))
+            if candidate.is_file():
+                return str(candidate), True, searched
+
+        for pattern in wildcard_patterns:
+            for matched in sorted(base.glob(pattern)):
+                candidate = (matched / exe_name).resolve()
+                searched.append(str(candidate))
+                if candidate.is_file():
+                    return str(candidate), True, searched
+
+    from_path = shutil.which(tool_name)
+    if from_path:
+        searched.append(from_path)
+        return from_path, True, searched
+
+    searched.append(f"PATH:{tool_name}")
+    return tool_name, False, searched
+
+
+def _short_search_hint(paths: List[str], max_items: int = 3) -> str:
+    """压缩显示工具搜索路径，避免日志过长。"""
+    if not paths:
+        return ""
+    shown = paths[:max_items]
+    extra = len(paths) - len(shown)
+    suffix = f" ... (+{extra})" if extra > 0 else ""
+    return "；".join(shown) + suffix
+
+
+FFMPEG_CMD = "ffmpeg"
+FFPROBE_CMD = "ffprobe"
+FFMPEG_FOUND = False
+FFPROBE_FOUND = False
+FFMPEG_SEARCHED: List[str] = []
+FFPROBE_SEARCHED: List[str] = []
+
+
+def refresh_ffmpeg_tools() -> None:
+    """刷新 ffmpeg/ffprobe 可执行文件路径解析结果。"""
+    global FFMPEG_CMD, FFPROBE_CMD
+    global FFMPEG_FOUND, FFPROBE_FOUND
+    global FFMPEG_SEARCHED, FFPROBE_SEARCHED
+
+    FFMPEG_CMD, FFMPEG_FOUND, FFMPEG_SEARCHED = _resolve_tool_path(
+        "ffmpeg", "REMUXER_FFMPEG"
+    )
+    FFPROBE_CMD, FFPROBE_FOUND, FFPROBE_SEARCHED = _resolve_tool_path(
+        "ffprobe", "REMUXER_FFPROBE"
+    )
+
+
+refresh_ffmpeg_tools()
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
@@ -277,9 +385,11 @@ _CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 
 
 def _run_probe(cmd: list) -> dict:
     """执行 ffprobe 命令并返回解析后的 JSON。"""
+    if not FFPROBE_FOUND:
+        return {}
     try:
         result = subprocess.run(
-            cmd,
+            [FFPROBE_CMD, *cmd],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -297,7 +407,7 @@ def _run_probe(cmd: list) -> dict:
 def probe_duration(filepath: Path) -> Optional[float]:
     """用 ffprobe 获取媒体文件容器时长（秒），失败返回 None。"""
     data = _run_probe([
-        "ffprobe", "-v", "error",
+        "-v", "error",
         "-show_entries", "format=duration",
         "-of", "json",
         str(filepath),
@@ -323,7 +433,7 @@ def probe_stream_details(filepath: Path) -> dict:
 
     # --- 视频流 ---
     data_v = _run_probe([
-        "ffprobe", "-v", "error",
+        "-v", "error",
         "-select_streams", "v:0",
         "-show_entries", "stream=r_frame_rate,avg_frame_rate,nb_frames,duration",
         "-of", "json",
@@ -339,7 +449,7 @@ def probe_stream_details(filepath: Path) -> dict:
 
     # --- 音频流 ---
     data_a = _run_probe([
-        "ffprobe", "-v", "error",
+        "-v", "error",
         "-select_streams", "a:0",
         "-show_entries", "stream=duration",
         "-of", "json",
@@ -744,7 +854,7 @@ class FFmpegWorker(QThread):
         task: RemuxTask, itsscale: Optional[float]
     ) -> List[str]:
         """构建 ffmpeg 命令。需要时间校正时加 -itsscale。"""
-        cmd = ["ffmpeg", "-y", "-hide_banner"]
+        cmd = [FFMPEG_CMD, "-y", "-hide_banner"]
 
         if itsscale is not None:
             # -itsscale 必须放在它所作用的 -i 之前
@@ -764,6 +874,24 @@ class FFmpegWorker(QThread):
             self.log.emit("没有匹配到可处理的任务。")
             self.all_done.emit(0, 0, 0.0)
             return
+
+        refresh_ffmpeg_tools()
+        if not FFMPEG_FOUND:
+            self.log.emit(
+                "  [错误] 未找到 ffmpeg。请将 ffmpeg.exe 放到程序目录的 ffmpeg/bin，或安装到 PATH。"
+            )
+            self.log.emit(f"  [检索] {_short_search_hint(FFMPEG_SEARCHED)}")
+            self.all_done.emit(0, total, 0.0)
+            return
+
+        self.log.emit(f"  [工具] ffmpeg: {FFMPEG_CMD}")
+        if FFPROBE_FOUND:
+            self.log.emit(f"  [工具] ffprobe: {FFPROBE_CMD}")
+        else:
+            self.log.emit(
+                "  [警告] 未找到 ffprobe，已跳过探测校正，建议将 ffprobe.exe 放到 ffmpeg/bin。"
+            )
+            self.log.emit(f"  [检索] {_short_search_hint(FFPROBE_SEARCHED)}")
 
         success_count = 0
         fail_count = 0
@@ -800,8 +928,9 @@ class FFmpegWorker(QThread):
                 )
             except FileNotFoundError:
                 self.log.emit(
-                    "  [错误] 未找到 ffmpeg/ffprobe，请确认已安装并加入 PATH。"
+                    "  [错误] 启动 ffmpeg 失败，请确认可执行文件存在且可访问。"
                 )
+                self.log.emit(f"  [路径] {FFMPEG_CMD}")
                 fail_count += 1
                 self.task_failed.emit(task.episode, "ffmpeg not found")
                 self.progress.emit(idx + 1, total)

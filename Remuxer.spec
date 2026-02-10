@@ -1,11 +1,41 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+from pathlib import Path
+
+
+def _collect_ffmpeg_datas() -> list[tuple[str, str]]:
+    """
+    将 ffmpeg/ffprobe 打包到发布产物中（方案 A）。
+    目标目录统一为运行目录下的 ffmpeg/。
+    """
+    project_root = Path(__file__).resolve().parent
+    candidates = [project_root / "ffmpeg" / "bin"]
+    candidates.extend(sorted(project_root.glob("ffmpeg*-essentials_build/bin")))
+
+    datas: list[tuple[str, str]] = []
+    for bin_dir in candidates:
+        ffmpeg_exe = bin_dir / "ffmpeg.exe"
+        ffprobe_exe = bin_dir / "ffprobe.exe"
+        if ffmpeg_exe.exists() and ffprobe_exe.exists():
+            datas.append((str(ffmpeg_exe), "ffmpeg"))
+            datas.append((str(ffprobe_exe), "ffmpeg"))
+
+            license_file = bin_dir.parent / "LICENSE"
+            if license_file.exists():
+                datas.append((str(license_file), "ffmpeg"))
+            break
+    return datas
+
+
+ffmpeg_datas = _collect_ffmpeg_datas()
+
+
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=ffmpeg_datas,
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

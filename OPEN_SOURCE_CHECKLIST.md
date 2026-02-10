@@ -15,9 +15,9 @@
 - [ ] `README` 中的仓库地址替换为真实地址
 - [ ] 将 `LICENSE` 中署名改为你的名字或组织
 - [ ] 本机验证 `python main.py` 可启动
-- [ ] 本机验证 `ffmpeg -version` 与 `ffprobe -version`
+- [ ] 本机验证内置 `ffmpeg/ffprobe` 可被程序识别
 - [ ] 清理本地无关临时文件（可选）
-- [ ] 创建 GitHub Release 并上传 `Remuxer.exe`
+- [ ] 创建 GitHub Release 并上传便携包（含 `ffmpeg/ffprobe`）
 
 ## 首次发布命令参考
 
