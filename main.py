@@ -37,7 +37,9 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -241,6 +243,17 @@ QPlainTextEdit {
     font-size: 12px;
 }
 
+QLineEdit {
+    background-color: #11111b;
+    color: #cdd6f4;
+    border: 1px solid #313244;
+    border-radius: 6px;
+    padding: 6px 8px;
+}
+QLineEdit:read-only {
+    color: #a6adc8;
+}
+
 QProgressBar {
     background-color: #313244;
     border: none;
@@ -303,20 +316,32 @@ QMenu::item:selected {
 # ---------------------------------------------------------------------------
 
 
+def _normalize_episode(ep_raw: str) -> str:
+    """标准化集数文本，统一去前导 0 后至少保留两位。"""
+    normalized = ep_raw.strip().lstrip("0")
+    if not normalized:
+        normalized = "0"
+    return normalized.zfill(2)
+
+
 def extract_episode(filename: str) -> Optional[str]:
-    """从文件名中提取集数编号，返回两位数字字符串（如 '01'），失败返回 None。"""
+    """从文件名中提取集数编号，返回标准化字符串（如 '01'），失败返回 None。"""
     name = Path(filename).stem
     patterns = [
-        r"\[(\d{1,4})\]",                 # [01]  [12]
-        r"(?:^|[._\s\-])(\d{2,3})(?:[._\s\-vV]|$)",  # _01_ .01. -01-
-        r"\b[Ss]\d{1,2}[Ee](\d{1,3})\b",  # S01E01
-        r"\b(?:EP|Ep|ep|E)\s*(\d{1,3})\b",  # EP01 E01
-        r"第\s*(\d{1,4})\s*[集话話]",      # 第01集 第01话
+        r"\[\s*(\d{1,4})\s*\]",                              # [01]
+        r"[（(]\s*(\d{1,4})\s*[)）]",                        # (1) / （1）
+        r"\{\s*(\d{1,4})\s*\}",                              # {01}
+        r"\b[Ss]\d{1,2}[Ee](\d{1,4})\b",                     # S01E01
+        r"\b\d{1,2}[Xx](\d{1,4})\b",                         # 1x01
+        r"\b(?:EPISODE|Episode|episode|EP|Ep|ep|E)\s*[-_. ]?(\d{1,4})\b",  # EP01/E01/Episode 1
+        r"第\s*(\d{1,4})\s*(?:集|话|話|回)\b",               # 第01集/第01话
+        r"(?:集|话|話|回)\s*(\d{1,4})\b",                    # 集01/话01
+        r"(?:^|[._\s\-])0*(\d{1,3})(?:[._\s\-vV]|$)",        # _01_ .01. -01-
     ]
     for pattern in patterns:
-        match = re.search(pattern, name)
-        if match:
-            return match.group(1).zfill(2)
+        matches = re.findall(pattern, name)
+        if matches:
+            return _normalize_episode(matches[-1])
     return None
 
 
@@ -1067,6 +1092,21 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
 
+        # 输出目录
+        self.output_dir_edit = QLineEdit()
+        self.output_dir_edit.setReadOnly(True)
+        self.output_dir_edit.setPlaceholderText("请选择输出文件夹")
+        self.output_dir_edit.setToolTip("输出目录")
+        last_output_dir = str(self.settings.value("last_output_dir", str(Path.home())))
+        self.output_dir_edit.setText(last_output_dir)
+
+        self.select_output_button = QPushButton("选择输出文件夹")
+
+        output_layout = QHBoxLayout()
+        output_layout.addWidget(QLabel("输出目录"))
+        output_layout.addWidget(self.output_dir_edit, stretch=1)
+        output_layout.addWidget(self.select_output_button)
+
         # 控制区
         self.match_label = QLabel()
         self.match_label.setObjectName("matchLabel")
@@ -1109,6 +1149,7 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(8)
         main_layout.addWidget(title_label)
         main_layout.addWidget(splitter, stretch=4)
+        main_layout.addLayout(output_layout)
         main_layout.addLayout(control_layout)
         main_layout.addWidget(self.progress_bar)
         main_layout.addWidget(log_label)
@@ -1122,6 +1163,7 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         self.left_list.files_changed.connect(self._on_files_changed)
         self.right_list.files_changed.connect(self._on_files_changed)
+        self.select_output_button.clicked.connect(self.on_choose_output_dir)
         self.start_button.clicked.connect(self.on_start)
         self.stop_button.clicked.connect(self.on_stop)
         self.clear_button.clicked.connect(self.on_clear)
@@ -1131,6 +1173,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.clear_button.setEnabled(True)
+        self.select_output_button.setEnabled(True)
         self.left_list.setAcceptDrops(True)
         self.right_list.setAcceptDrops(True)
         self._on_files_changed()
@@ -1139,6 +1182,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.clear_button.setEnabled(False)
+        self.select_output_button.setEnabled(False)
         self.left_list.setAcceptDrops(False)
         self.right_list.setAcceptDrops(False)
 
@@ -1162,12 +1206,165 @@ class MainWindow(QMainWindow):
         self.status_label.setText(
             f"就绪 — 共 {n_match} 组可处理"
             if n_match > 0
-            else "等待拖入文件..."
+            else (
+                "就绪 — 未识别编号，开始时可选择顺序或手动对应"
+                if n_left > 0 and n_right > 0
+                else "等待拖入文件..."
+            )
         )
 
     # ---- 日志 ----
     def _append_log(self, text: str) -> None:
         self.log_box.appendPlainText(text)
+
+    @staticmethod
+    def _resolve_pair_episode(audio_path: Path, video_path: Path, index: int) -> str:
+        return (
+            extract_episode(audio_path.name)
+            or extract_episode(video_path.name)
+            or str(index).zfill(2)
+        )
+
+    def _build_sequential_pairs(
+        self, left_paths: List[Path], right_paths: List[Path]
+    ) -> List[Tuple[str, Path, Path]]:
+        pair_count = min(len(left_paths), len(right_paths))
+        if pair_count == 0:
+            return []
+
+        if len(left_paths) != len(right_paths):
+            ret = QMessageBox.question(
+                self,
+                "数量不一致",
+                f"原版视频 {len(left_paths)} 个，补帧视频 {len(right_paths)} 个。\n"
+                f"按顺序仅处理前 {pair_count} 对，是否继续？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ret != QMessageBox.Yes:
+                return []
+
+        pairs: List[Tuple[str, Path, Path]] = []
+        for idx in range(pair_count):
+            audio_path = left_paths[idx]
+            video_path = right_paths[idx]
+            ep = self._resolve_pair_episode(audio_path, video_path, idx + 1)
+            pairs.append((ep, audio_path, video_path))
+        return pairs
+
+    def _build_manual_pairs(
+        self, left_paths: List[Path], right_paths: List[Path]
+    ) -> List[Tuple[str, Path, Path]]:
+        pair_count = min(len(left_paths), len(right_paths))
+        if pair_count == 0:
+            return []
+
+        if len(left_paths) != len(right_paths):
+            ret = QMessageBox.question(
+                self,
+                "数量不一致",
+                f"原版视频 {len(left_paths)} 个，补帧视频 {len(right_paths)} 个。\n"
+                f"手动对应仅能处理 {pair_count} 对，是否继续？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ret != QMessageBox.Yes:
+                return []
+
+        pairs: List[Tuple[str, Path, Path]] = []
+        remaining_right = right_paths.copy()
+        for idx, audio_path in enumerate(left_paths[:pair_count], start=1):
+            options = [f"[{i + 1}] {p.name}" for i, p in enumerate(remaining_right)]
+            choice, ok = QInputDialog.getItem(
+                self,
+                "手动对应补帧视频",
+                f"为原版视频选择补帧视频：\n{audio_path.name}",
+                options,
+                0,
+                False,
+            )
+            if not ok:
+                return []
+
+            selected_index = options.index(choice)
+            video_path = remaining_right.pop(selected_index)
+            ep = self._resolve_pair_episode(audio_path, video_path, idx)
+            pairs.append((ep, audio_path, video_path))
+        return pairs
+
+    @staticmethod
+    def _format_pair_preview(pair_entries: List[Tuple[str, Path, Path]], limit: int = 12) -> str:
+        lines: List[str] = []
+        for idx, (ep, audio_path, video_path) in enumerate(pair_entries[:limit], start=1):
+            lines.append(
+                f"{idx:>2}. EP{ep}  {audio_path.name}  ->  {video_path.name}"
+            )
+        if len(pair_entries) > limit:
+            lines.append(f"... 其余 {len(pair_entries) - limit} 组已省略")
+        return "\n".join(lines)
+
+    def _confirm_auto_pairs_for_multi_files(
+        self,
+        left_paths: List[Path],
+        right_paths: List[Path],
+        pair_entries: List[Tuple[str, Path, Path]],
+    ) -> Optional[List[Tuple[str, Path, Path]]]:
+        chooser = QMessageBox(self)
+        chooser.setWindowTitle("确认匹配关系")
+        chooser.setIcon(QMessageBox.Information)
+        chooser.setText(
+            f"已识别到 {len(pair_entries)} 组集数对应关系，默认将按以下关系生成：\n\n"
+            f"{self._format_pair_preview(pair_entries)}"
+        )
+        chooser.setInformativeText("继续使用识别结果，或改为手动对应。")
+        btn_auto = chooser.addButton("按识别结果生成（默认）", QMessageBox.AcceptRole)
+        btn_manual = chooser.addButton("手动对应", QMessageBox.ActionRole)
+        chooser.addButton("取消", QMessageBox.RejectRole)
+        chooser.setDefaultButton(btn_auto)
+        chooser.exec()
+
+        clicked = chooser.clickedButton()
+        if clicked == btn_auto:
+            return pair_entries
+        if clicked == btn_manual:
+            manual_pairs = self._build_manual_pairs(left_paths, right_paths)
+            return manual_pairs if manual_pairs else None
+        return None
+
+    def _build_fallback_pairs_without_episode(
+        self, left_paths: List[Path], right_paths: List[Path]
+    ) -> Optional[List[Tuple[str, Path, Path]]]:
+        if len(left_paths) == 1 and len(right_paths) == 1:
+            ep = self._resolve_pair_episode(left_paths[0], right_paths[0], 1)
+            return [(ep, left_paths[0], right_paths[0])]
+
+        chooser = QMessageBox(self)
+        chooser.setWindowTitle("未识别到可匹配编号")
+        chooser.setIcon(QMessageBox.Information)
+        chooser.setText(
+            "未找到可匹配的集数编号。\n请选择配对方式："
+        )
+        btn_seq = chooser.addButton("顺序对应", QMessageBox.AcceptRole)
+        btn_manual = chooser.addButton("手动对应", QMessageBox.ActionRole)
+        chooser.addButton("取消", QMessageBox.RejectRole)
+        chooser.exec()
+
+        clicked = chooser.clickedButton()
+        if clicked == btn_seq:
+            return self._build_sequential_pairs(left_paths, right_paths)
+        if clicked == btn_manual:
+            return self._build_manual_pairs(left_paths, right_paths)
+        return None
+
+    def on_choose_output_dir(self) -> None:
+        current = self.output_dir_edit.text().strip()
+        fallback = str(self.settings.value("last_output_dir", str(Path.home())))
+        selected = QFileDialog.getExistingDirectory(
+            self, "选择输出目录", current or fallback
+        )
+        if selected:
+            self.output_dir_edit.setText(selected)
+            self.settings.setValue("last_output_dir", selected)
 
     # ---- 按钮事件 ----
     def on_start(self) -> None:
@@ -1177,21 +1374,45 @@ class MainWindow(QMainWindow):
         left_paths = self.left_list.get_paths()
         right_paths = self.right_list.get_paths()
         matched = match_files(left_paths, right_paths)
-        if not matched:
-            QMessageBox.warning(self, "提示", "没有匹配到可处理的任务，请检查文件名中是否包含集数信息。")
-            return
 
-        # 恢复上次使用的输出目录
-        last_dir = self.settings.value("last_output_dir", str(Path.home()))
-        output_dir = QFileDialog.getExistingDirectory(
-            self, "选择输出目录", last_dir
-        )
-        if not output_dir:
+        pair_entries: List[Tuple[str, Path, Path]]
+        if matched:
+            pair_entries = [
+                (ep, audio_path, video_path)
+                for ep, (audio_path, video_path) in sorted(matched.items())
+            ]
+            is_single_pair_input = len(left_paths) == 1 and len(right_paths) == 1
+            if not is_single_pair_input and pair_entries:
+                confirmed_pairs = self._confirm_auto_pairs_for_multi_files(
+                    left_paths, right_paths, pair_entries
+                )
+                if confirmed_pairs is None:
+                    return
+                pair_entries = confirmed_pairs
+        else:
+            fallback_pairs = self._build_fallback_pairs_without_episode(left_paths, right_paths)
+            if fallback_pairs is None:
+                return
+            pair_entries = fallback_pairs
+            if not pair_entries:
+                QMessageBox.warning(
+                    self,
+                    "提示",
+                    "没有可处理的任务。请检查文件列表或编号格式，或在弹窗中选择映射方式。",
+                )
+                return
+
+        output_dir = self.output_dir_edit.text().strip()
+        if not output_dir or not Path(output_dir).is_dir():
+            QMessageBox.warning(self, "提示", "请先选择有效的输出文件夹。")
+            self.on_choose_output_dir()
+            output_dir = self.output_dir_edit.text().strip()
+        if not output_dir or not Path(output_dir).is_dir():
             return
         self.settings.setValue("last_output_dir", output_dir)
 
         tasks: List[RemuxTask] = []
-        for ep, (audio_path, video_path) in matched.items():
+        for ep, audio_path, video_path in pair_entries:
             suffix = video_path.suffix if video_path.suffix else ".mkv"
             output_name = f"{video_path.stem}_remux{suffix}"
             output_path = Path(output_dir) / output_name

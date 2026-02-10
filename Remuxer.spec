@@ -9,7 +9,8 @@ def _collect_ffmpeg_datas() -> list[tuple[str, str]]:
     将 ffmpeg/ffprobe 打包到发布产物中（方案 A）。
     目标目录统一为运行目录下的 ffmpeg/。
     """
-    project_root = Path(__file__).resolve().parent
+    spec_file = globals().get("__file__")
+    project_root = Path(spec_file).resolve().parent if spec_file else Path(SPECPATH).resolve()
     candidates = [project_root / "ffmpeg" / "bin"]
     candidates.extend(sorted(project_root.glob("ffmpeg*-essentials_build/bin")))
 
